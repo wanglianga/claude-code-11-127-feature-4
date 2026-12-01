@@ -23,6 +23,7 @@ export default function GlyphList({ wb }: { wb: Workbench }) {
             <GlyphSvg glyph={g} size={84} />
             <div className="meta">
               {g.name || '(无名)'} · v{g.version}
+              {g.source?.kind === 'centerline' && <span className="pill ok" style={{ marginLeft: 4, fontSize: 9 }}>中心线</span>}
               {isDirty && <span className="dirty-dot"> ●未确认</span>}
             </div>
           </div>

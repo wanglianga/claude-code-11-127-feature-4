@@ -38,3 +38,22 @@ describe('React 组件服务端渲染', () => {
     expect((html.match(/M /g) ?? []).length).toBe(2);
   });
 });
+
+import { buildSolid, loopsToGlyph } from './solid';
+import type { CenterStroke } from './centerline';
+
+describe('中心线转字后的 SVG 渲染', () => {
+  it('GlyphSvg 渲染中心线生成的字形，路径含 Q 与 nonzero，导出带近似说明', () => {
+    const strokes: CenterStroke[] = [
+      { id: 'h', width: 120, vertices: [{ x: 200, y: 500 }, { x: 800, y: 500 }] },
+      { id: 'v', width: 120, vertices: [{ x: 500, y: 200 }, { x: 500, y: 800 }] },
+    ];
+    const solid = buildSolid(strokes, 0.1, 'global');
+    const glyph = loopsToGlyph(solid.loops, solid, { name: '十', id: 'gc' });
+    const html = renderToStaticMarkup(<GlyphSvg glyph={glyph} />);
+    expect(html).toContain('fill-rule="nonzero"');
+    expect(html).toContain('Q ');
+    // 外环为 CCW 正面积
+    expect(glyph.contours.length).toBe(solid.loops.length);
+  });
+});

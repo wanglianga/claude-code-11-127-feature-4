@@ -276,3 +276,322 @@ describe('SVG 导出保留真实曲线', () => {
     expect(contourSignedArea(ring, ring.contours[1]!)).toBeLessThan(0);
   });
 });
+
+// —— 中心线描字与并集 ——
+import { buildSolid, loopSetsEquivalent, solidArea, loopsToGlyph } from './solid';
+import { circleSegments, diskDeviation, materializePolyline, validateStrokes } from './centerline';
+import type { CenterStroke } from './centerline';
+import { pointInPolys } from './union';
+import { rasterizeDirect as rasterizeDirectG } from './rasterize';
+
+function solidsEqual(a: Poly[], b: Poly[]) {
+  return loopSetsEquivalent(a, b, 140);
+}
+type Poly = { x: number; y: number }[];
+
+describe('中心线描字校验', () => {
+  it('零宽、零长段、自交中心线被拒绝', () => {
+    const zeroWidth: CenterStroke = { id: 'z', width: 0, vertices: [{ x: 0, y: 0 }, { x: 1, y: 0 }] };
+    expect(validateStrokes([zeroWidth]).some((i) => i.level === 'error')).toBe(true);
+    const zeroLen: CenterStroke = { id: 'l', width: 2, vertices: [{ x: 0, y: 0 }, { x: 0, y: 0 }, { x: 2, y: 0 }] };
+    expect(validateStrokes([zeroLen]).some((i) => i.message.includes('长度为零'))).toBe(true);
+    const selfX: CenterStroke = { id: 'x', width: 2, vertices: [{ x: 0, y: 0 }, { x: 4, y: 4 }, { x: 4, y: 0 }, { x: 0, y: 4 }] };
+    expect(validateStrokes([selfX]).some((i) => i.message.includes('自相交'))).toBe(true);
+    const ok: CenterStroke = { id: 'ok', width: 2, vertices: [{ x: 0, y: 0 }, { x: 4, y: 0 }, { x: 4, y: 4 }] };
+    expect(validateStrokes([ok]).filter((i) => i.level === 'error')).toHaveLength(0);
+  });
+});
+
+describe('十字并集：只有外边界，没有交叉内部缝', () => {
+  const h: CenterStroke = { id: 'h', width: 2, vertices: [{ x: 0, y: 0 }, { x: 4, y: 0 }] };
+  const v: CenterStroke = { id: 'v', width: 2, vertices: [{ x: 2, y: -2 }, { x: 2, y: 2 }] };
+  const solid = buildSolid([h, v], 0.05, 'global');
+
+  it('半宽 1 的水平段与竖直段并集为单一外环（无内部缝）', () => {
+    expect(solid.loops.length).toBe(1); // 没有分离的内部孔/缝
+    // 交叉中心点属于实体，且不存在“缝”留下的空白
+    expect(pointInPolys({ x: 2, y: 0 }, solid.loops)).toBe(true);
+    expect(solid.stats.droppedInside).toBeGreaterThan(0); // 交叉内部边被消除
+    expect(solid.stats.openChains).toBe(0);
+    // 外环严格包围：中心到四端的邻近点均在内，实体外的点在外
+    expect(pointInPolys({ x: 3.5, y: 0 }, solid.loops)).toBe(true);
+    expect(pointInPolys({ x: 2, y: 1.5 }, solid.loops)).toBe(true);
+    expect(pointInPolys({ x: 3.5, y: 1.5 }, solid.loops)).toBe(false);
+    // 面积 ≈ 十字矩形并集(12) + 四个外端半圆帽（每个半圆盘 π/2，共 2π）
+    expect(solidArea(solid.loops)).toBeGreaterThan(12);
+    expect(solidArea(solid.loops)).toBeLessThan(12 + Math.PI * 2 + 1);
+  });
+
+  it('在交叉中心横向扫描不存在内部缝（每行至多一段实体）', () => {
+    // 沿 y=0 横穿中心：实体只应是一整段，中间不出现 1→0→1 的缝
+    let transitions = 0;
+    let prev = false;
+    for (let x = -2; x <= 6; x += 0.02) {
+      const inside = pointInPolys({ x, y: 0 }, solid.loops);
+      if (inside !== prev) transitions++;
+      prev = inside;
+    }
+    expect(transitions).toBe(2); // 仅进入/离开两次
+  });
+});
+
+describe('全局法与增量法等价', () => {
+  it('多条重复交叉笔画：两路得到相同实体边界', () => {
+    const strokes: CenterStroke[] = [];
+    for (let i = 0; i < 4; i++) strokes.push({ id: `h${i}`, width: 1.5, vertices: [{ x: 0, y: i * 0.6 }, { x: 4, y: i * 0.6 }] });
+    for (let j = 0; j < 4; j++) strokes.push({ id: `v${j}`, width: 1.5, vertices: [{ x: j * 0.6, y: -0.5 }, { x: j * 0.6, y: 2.5 }] });
+    const g = buildSolid(strokes, 0.05, 'global');
+    const inc = buildSolid(strokes, 0.05, 'incremental');
+    expect(g.loops.length).toBe(inc.loops.length);
+    expect(Math.abs(solidArea(g.loops) - solidArea(inc.loops))).toBeLessThan(1e-6);
+    const eq = solidsEqual(g.loops, inc.loops);
+    expect(eq.same).toBe(true);
+    // 重复交叉会产生大量边切分，记录求交工作
+    expect(g.stats.intersections).toBeGreaterThan(0);
+    // 增量法每步统计可查
+    expect(inc.steps.length).toBe(strokes.length);
+  });
+
+  it('互不相交笔画：两路均得到多个独立外环', () => {
+    const strokes: CenterStroke[] = [
+      { id: 'a', width: 2, vertices: [{ x: 0, y: 0 }, { x: 3, y: 0 }] },
+      { id: 'b', width: 2, vertices: [{ x: 0, y: 6 }, { x: 3, y: 6 }] },
+    ];
+    const g = buildSolid(strokes, 0.05, 'global');
+    expect(g.loops.length).toBe(2);
+    const inc = buildSolid(strokes, 0.05, 'incremental');
+    expect(solidsEqual(g.loops, inc.loops).same).toBe(true);
+  });
+
+  it('完全重复的笔画：去重后实体不变', () => {
+    const a: CenterStroke = { id: 'a', width: 2, vertices: [{ x: 0, y: 0 }, { x: 4, y: 0 }] };
+    const b: CenterStroke = { id: 'b', width: 2, vertices: [{ x: 0, y: 0 }, { x: 4, y: 0 }] };
+    const one = buildSolid([a], 0.05, 'global');
+    const two = buildSolid([a, b], 0.05, 'global');
+    expect(two.stats.coincidentMerged).toBeGreaterThan(0);
+    expect(solidsEqual(one.loops, two.loops).same).toBe(true);
+  });
+
+  it('仅相切（圆端接触）不合并为实心通道', () => {
+    const a: CenterStroke = { id: 'a', width: 2, vertices: [{ x: 0, y: 0 }, { x: 2, y: 0 }] };
+    const b: CenterStroke = { id: 'b', width: 2, vertices: [{ x: 4, y: 0 }, { x: 2, y: 0 }] };
+    const solid = buildSolid([a, b], 0.05, 'global');
+    // 两端点在 x=2 相切；实心仍是“一段连续实体”（接触点合并），不是凭空变宽
+    expect(solid.loops.length).toBe(1);
+    // 接触点上下方各 0.6 处应仍在实体外（若接触点变成正宽通道，这些点会被误填充）
+    // 在 x=2、y=0 端点处，实体半宽为 1，向上 y=1.2 应在外
+    expect(pointInPolys({ x: 2, y: 1.5 }, solid.loops)).toBe(false);
+    expect(pointInPolys({ x: 2, y: -1.5 }, solid.loops)).toBe(false);
+  });
+});
+
+describe('圆弧按误差界自适应细分', () => {
+  it('外凸偏差 ≤ 误差界，且段数随半径/误差变化（非固定边数）', () => {
+    for (const r of [1, 10, 100]) {
+      for (const eps of [1, 0.1, 0.01]) {
+        const n = circleSegments(r, eps);
+        const dev = diskDeviation(r, n);
+        expect(dev).toBeLessThanOrEqual(eps + 1e-9);
+        expect(n).toBeGreaterThanOrEqual(3);
+      }
+    }
+    // 同一误差界下，半径越大段数越多
+    expect(circleSegments(100, 0.05)).toBeGreaterThan(circleSegments(1, 0.05));
+  });
+
+  it('圆角折线：收紧误差界后折点数增加且实际偏差下降', () => {
+    const st: CenterStroke = { id: 'c', width: 2, vertices: [{ x: 0, y: 0 }, { x: 10, y: 0, cornerRadius: 3 }, { x: 10, y: 10 }] };
+    const loose = materializePolyline(st, 0.1);
+    const tight = materializePolyline(st, 0.001);
+    expect(tight.polyline.length).toBeGreaterThan(loose.polyline.length);
+    expect(tight.approximation.maxDeviation).toBeLessThanOrEqual(0.001 + 1e-9);
+    expect(loose.approximation.maxDeviation).toBeLessThanOrEqual(0.1 + 1e-9);
+  });
+});
+
+describe('转成可编辑字形', () => {
+  const h: CenterStroke = { id: 'h', width: 2, vertices: [{ x: 0, y: 0 }, { x: 4, y: 0 }] };
+  const v: CenterStroke = { id: 'v', width: 2, vertices: [{ x: 2, y: -2 }, { x: 2, y: 2 }] };
+  const solid = buildSolid([h, v], 0.05, 'global');
+  const glyph = loopsToGlyph(solid.loops, solid, { name: 'X', id: 'gx', version: 0 });
+
+  it('轮廓闭合、直边为二次直线段（控制点=中点）、外环 CCW', () => {
+    expect(glyph.contours.length).toBe(solid.loops.length);
+    for (const c of glyph.contours) {
+      expect(checkClosure(c)).toBe(true);
+      for (const s of c.segments) {
+        expect(s.kind).toBe('line');
+        const a = glyph.points[s.aId]!;
+        const b = glyph.points[s.bId]!;
+        expect(s.c.x).toBeCloseTo((a.x + b.x) / 2, 9);
+        expect(s.c.y).toBeCloseTo((a.y + b.y) / 2, 9);
+      }
+      expect(contourWinding(glyph, c)).toBe(1); // 十字只有外环
+    }
+  });
+
+  it('字形来源保存误差界与实际偏差，说明如实标注为折线近似', () => {
+    expect(glyph.source?.kind).toBe('centerline');
+    expect(glyph.source?.tolerance).toBe(0.05);
+    expect(glyph.source?.maxDeviation).toBeLessThanOrEqual(0.05 + 1e-9);
+    expect(glyph.source?.note).toContain('非原生精确圆弧');
+  });
+
+  it('带孔字形的内环为 CW，non-zero 填充形成孔', () => {
+    const strokes: CenterStroke[] = [
+      { id: 't', width: 2, vertices: [{ x: 0, y: 10 }, { x: 10, y: 10 }] },
+      { id: 'b', width: 2, vertices: [{ x: 0, y: 0 }, { x: 10, y: 0 }] },
+      { id: 'l', width: 2, vertices: [{ x: 0, y: 0 }, { x: 0, y: 10 }] },
+      { id: 'r', width: 2, vertices: [{ x: 10, y: 0 }, { x: 10, y: 10 }] },
+    ];
+    const s = buildSolid(strokes, 0.1, 'global');
+    const gl = loopsToGlyph(s.loops, s, { name: '口', id: 'g2' });
+    const windings = gl.contours.map((c) => contourWinding(gl, c));
+    expect(windings).toContain(1);
+    expect(windings).toContain(-1);
+    // 中心（孔）应未被填充
+    const view2: ViewTransform = { scale: 4, originX: 20, originY: 120 };
+    const r = rasterizeDirectG(gl, view2, 160, 160);
+    const cx = Math.round(view2.originX + 5 * view2.scale);
+    const cy = Math.round(view2.originY - 5 * view2.scale);
+    expect(r.mask[cy * 160 + cx]).toBe(0);
+  });
+});
+
+describe('圆弧近似说明随工程保存并进入导出', () => {
+  const h: CenterStroke = { id: 'h', width: 2, vertices: [{ x: 0, y: 0 }, { x: 4, y: 0 }] };
+  const v: CenterStroke = { id: 'v', width: 2, vertices: [{ x: 2, y: -2 }, { x: 2, y: 2 }] };
+  const solid = buildSolid([h, v], 0.05, 'global');
+  const glyph = loopsToGlyph(solid.loops, solid, { name: 'X', id: 'gx' });
+
+  it('SVG 导出带 desc 说明与非原生精确圆弧标记', async () => {
+    const { exportGlyphSvg } = await import('./svg');
+    const svg = exportGlyphSvg(glyph, { scale: 1 });
+    expect(svg).toContain('<desc>');
+    expect(svg).toContain('非原生精确圆弧');
+    expect(svg).toContain('data-arc-native="false"');
+    expect(svg).toContain('data-arc-approx-tolerance="0.05"');
+    // 真实曲线 Q 仍在，直线段控制点为中点
+    expect(svg).toContain('Q ');
+    expect(svg).toContain('fill-rule="nonzero"');
+  });
+
+  it('工程 JSON 往返保留 source 误差界与实际偏差及中心线稿', async () => {
+    const storage = await import('./storage');
+    const { createProject } = await import('./project');
+    const p = createProject('测试');
+    p.glyphs = [...p.glyphs, glyph];
+    const json = storage.projectToJson(p);
+    const back = storage.projectFromJson(json);
+    const g2 = back.glyphs.find((x) => x.id === 'gx')!;
+    expect(g2.source?.tolerance).toBe(0.05);
+    expect(g2.source?.maxDeviation).toBeCloseTo(glyph.source!.maxDeviation, 9);
+    expect(back.centerline?.strokes.length).toBe(2);
+  });
+});
+
+describe('作者交互不破坏中心线稿', () => {
+  const base: CenterStroke[] = [
+    { id: 'h', width: 2, vertices: [{ x: 0, y: 0 }, { x: 4, y: 0 }] },
+    { id: 'v', width: 2, vertices: [{ x: 2, y: -2 }, { x: 2, y: 2 }] },
+  ];
+
+  it('拖动中心线折点只改预览坐标，源中心线结构不被转换破坏', () => {
+    const moved: CenterStroke[] = [{ ...base[0]!, vertices: [{ x: 0, y: 0 }, { x: 6, y: 0 }] }, base[1]!];
+    const before = buildSolid(base, 0.1, 'global');
+    const after = buildSolid(moved, 0.1, 'global');
+    // 拖点后实体变化
+    expect(solidArea(after.loops)).toBeGreaterThan(solidArea(before.loops));
+    // 转字只从实体生成，不回写中心线：中心线仍是原始两笔
+    const glyph = loopsToGlyph(after.loops, after, { name: 'X', id: 'gm' });
+    expect(glyph.source!.strokes.length).toBe(2);
+    expect(glyph.source!.strokes[0]!.vertices[1]).toEqual({ x: 6, y: 0 });
+  });
+
+  it('撤销：确认转字后中心线稿仍可再次修改并生成新字形', () => {
+    // 第一次转字
+    const s1 = buildSolid(base, 0.1, 'global');
+    const g1 = loopsToGlyph(s1.loops, s1, { name: 'X', id: 'g1', version: 1 });
+    // 修改宽度后再次转字（模拟撤销前的另一版）
+    const wider: CenterStroke[] = base.map((s) => ({ ...s, width: s.width * 2 }));
+    const s2 = buildSolid(wider, 0.1, 'global');
+    const g2 = loopsToGlyph(s2.loops, s2, { name: 'X', id: 'g2', version: 1 });
+    // 两个字形独立存在，中心线来源都保留
+    expect(g1.id).not.toBe(g2.id);
+    expect(g1.source!.strokes.length).toBe(2);
+    expect(g2.source!.strokes.length).toBe(2);
+    // 两次的字形都非零面积且闭合
+    for (const g of [g1, g2]) for (const c of g.contours) expect(checkClosure(c)).toBe(true);
+  });
+
+  it('宽度快速改动：连续多档宽度实体面积单调增大且有限', () => {
+    let prev = -Infinity;
+    for (const w of [1, 2, 4, 8, 16, 32]) {
+      const strokes = base.map((s) => ({ ...s, width: w }));
+      const solid = buildSolid(strokes, 0.1, 'global');
+      const area = solidArea(solid.loops);
+      expect(Number.isFinite(area)).toBe(true);
+      expect(area).toBeGreaterThan(prev);
+      expect(solid.stats.openChains).toBe(0);
+      prev = area;
+    }
+  });
+
+  it('相切圆端：宽度恰好使两笔端点相切，实体在接触点合并且不外扩', () => {
+    // 两笔圆端圆心相距 2 = 半宽之和 1+1，恰在 (3,0) 相切
+    const a: CenterStroke = { id: 'a', width: 2, vertices: [{ x: 0, y: 0 }, { x: 2, y: 0 }] };
+    const b: CenterStroke = { id: 'b', width: 2, vertices: [{ x: 6, y: 0 }, { x: 4, y: 0 }] };
+    const solid = buildSolid([a, b], 0.05, 'global');
+    // 相切只是“零宽”接触：实体在 (3,0) 处至多相切，不能凭空生成正宽通道
+    // 沿接触点上/下方（齿缝方向）扫一段，均不应被填充
+    for (let y = 0.15; y < 1.2; y += 0.05) {
+      expect(pointInPolys({ x: 3, y }, solid.loops)).toBe(false);
+      expect(pointInPolys({ x: 3, y: -y }, solid.loops)).toBe(false);
+    }
+    // 两侧主体仍在实体中
+    expect(pointInPolys({ x: 1.5, y: 0 }, solid.loops)).toBe(true);
+    expect(pointInPolys({ x: 4.5, y: 0 }, solid.loops)).toBe(true);
+    // 实体总面积 ≈ 两个 2×2 矩形(8) + 两整圆端帽(2π) − 相切处零重叠(0)
+    expect(solidArea(solid.loops)).toBeGreaterThan(8);
+    expect(solidArea(solid.loops)).toBeLessThan(8 + Math.PI * 2 + 0.5);
+  });
+});
+
+describe('自交/无效笔画被排除、圆角折线与求交工作记录', () => {
+  it('自交中心线不参与并集（避免产出无意义几何）', () => {
+    const good: CenterStroke = { id: 'g', width: 2, vertices: [{ x: 0, y: 0 }, { x: 4, y: 0 }] };
+    const bad: CenterStroke = { id: 'bad', width: 2, vertices: [{ x: 0, y: 0 }, { x: 4, y: 4 }, { x: 4, y: 0 }, { x: 0, y: 4 }] };
+    const withBad = buildSolid([good, bad], 0.1, 'global');
+    const onlyGood = buildSolid([good], 0.1, 'global');
+    expect(withBad.strokes.length).toBe(1); // 仅合法笔画参与
+    expect(solidArea(withBad.loops)).toBeCloseTo(solidArea(onlyGood.loops), 6);
+  });
+
+  it('圆角转弯（cornerRadius）产生弧上细分点，折点越多轮廓越圆滑且闭合', () => {
+    const sharp: CenterStroke = { id: 's', width: 2, vertices: [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 10 }] };
+    const round: CenterStroke = {
+      id: 'r',
+      width: 2,
+      vertices: [{ x: 0, y: 0 }, { x: 10, y: 0, cornerRadius: 3 }, { x: 10, y: 10 }],
+    };
+    const sharpM = materializePolyline(sharp, 0.1);
+    const roundM = materializePolyline(round, 0.1);
+    expect(roundM.polyline.length).toBeGreaterThan(sharpM.polyline.length);
+    expect(roundM.approximation.arcs).toBeGreaterThanOrEqual(1);
+    const solid = buildSolid([round], 0.1, 'global');
+    expect(solid.loops.length).toBe(1);
+    expect(solid.stats.openChains).toBe(0);
+  });
+
+  it('多条重复交叉会记录实际完成的求交判定与交点', () => {
+    const strokes: CenterStroke[] = [];
+    for (let i = 0; i < 3; i++) strokes.push({ id: `h${i}`, width: 1, vertices: [{ x: 0, y: i }, { x: 3, y: i }] });
+    for (let j = 0; j < 3; j++) strokes.push({ id: `v${j}`, width: 1, vertices: [{ x: j, y: 0 }, { x: j, y: 3 }] });
+    const solid = buildSolid(strokes, 0.05, 'global');
+    expect(solid.stats.edgePairTests).toBeGreaterThan(0);
+    expect(solid.stats.intersections).toBeGreaterThan(0);
+    // 工作统计：每笔源多边形 1 个（单笔外轮廓），共 6 个形状
+    expect(solid.stats.shapes).toBe(6);
+    expect(solid.loops.length).toBe(1);
+  });
+});

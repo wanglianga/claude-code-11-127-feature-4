@@ -162,3 +162,11 @@ function makeCircleLoop(cx: number, cy: number, r: number): LoopSpec {
 export function builtinGlyphs(): Glyph[] {
   return [makeRing(), makeSquare(), makeCurvedDiamond(), makeOverlap()];
 }
+
+/** 内置中心线描字样稿：一笔“十”字，演示并集外轮廓（宽度 120，设计单位） */
+export function builtinCenterlineStrokes(): { id: string; width: number; vertices: { x: number; y: number }[] }[] {
+  return [
+    { id: 'sample_h', width: 120, vertices: [{ x: 220, y: 500 }, { x: 780, y: 500 }] },
+    { id: 'sample_v', width: 120, vertices: [{ x: 500, y: 220 }, { x: 500, y: 780 }] },
+  ];
+}

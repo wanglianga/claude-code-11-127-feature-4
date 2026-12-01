@@ -74,6 +74,7 @@ export function projectFromJson(text: string): Project {
     id: data.id,
     name: data.name ?? '导入的工程',
     glyphs: data.glyphs,
+    centerline: data.centerline ?? { strokes: [], tolerance: 0.1, mergeMethod: 'global' },
     formatVersion: data.formatVersion ?? 1,
     updatedAt: data.updatedAt ?? Date.now(),
   };

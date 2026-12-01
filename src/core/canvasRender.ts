@@ -168,3 +168,96 @@ export function drawMetricsGuides(ctx: CanvasRenderingContext2D, glyph: Glyph, v
   }
   ctx.restore();
 }
+
+/** 填充实体边界环（外环/孔环一起，按 nonzero；环已按内部在左整理） */
+export function drawSolidLoops(
+  ctx: CanvasRenderingContext2D,
+  loops: { x: number; y: number }[][],
+  view: ViewTransform,
+  options: { fill?: string; stroke?: string; lineWidth?: number } = {},
+): void {
+  if (loops.length === 0) return;
+  ctx.save();
+  applyToCanvas(ctx, view);
+  ctx.beginPath();
+  for (const loop of loops) {
+    if (loop.length < 2) continue;
+    ctx.moveTo(loop[0]!.x, loop[0]!.y);
+    for (let i = 1; i < loop.length; i++) ctx.lineTo(loop[i]!.x, loop[i]!.y);
+    ctx.closePath();
+  }
+  if (options.fill) {
+    ctx.fillStyle = options.fill;
+    ctx.fill('nonzero');
+  }
+  if (options.stroke) {
+    ctx.strokeStyle = options.stroke;
+    ctx.lineWidth = (options.lineWidth ?? 1.5) / view.scale;
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/** 画中心线笔画：材料化折线的中心轨迹（虚线，草稿） */
+export function drawCenterlines(
+  ctx: CanvasRenderingContext2D,
+  polylines: { x: number; y: number }[][],
+  view: ViewTransform,
+  options: { stroke?: string; selected?: boolean[]; lineWidth?: number } = {},
+): void {
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  polylines.forEach((line, idx) => {
+    if (line.length < 2) return;
+    const sel = options.selected?.[idx] ?? false;
+    ctx.strokeStyle = sel ? '#f59e0b' : (options.stroke ?? '#38bdf8');
+    ctx.lineWidth = options.lineWidth ?? 1.5;
+    ctx.setLineDash([5, 4]);
+    ctx.beginPath();
+    line.forEach((p, i) => {
+      const s = toScreen(view, p);
+      if (i === 0) ctx.moveTo(s.x, s.y);
+      else ctx.lineTo(s.x, s.y);
+    });
+    ctx.stroke();
+    // 端点小圆
+    ctx.setLineDash([]);
+    for (const [k, p] of line.entries()) {
+      if (k !== 0 && k !== line.length - 1) continue;
+      const s = toScreen(view, p);
+      ctx.fillStyle = sel ? '#f59e0b' : '#38bdf8';
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+    }
+  });
+  ctx.restore();
+}
+
+/** 画中心线折点控制柄（屏幕坐标） */
+export function drawCenterVertices(
+  ctx: CanvasRenderingContext2D,
+  strokes: { id: string; vertices: { x: number; y: number }[] }[],
+  view: ViewTransform,
+  active: { strokeId: string | null; vertexIndex: number | null },
+): void {
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  for (const s of strokes) {
+    s.vertices.forEach((v, vi) => {
+      const p = toScreen(view, v);
+      const isActive = active.strokeId === s.id && active.vertexIndex === vi;
+      ctx.fillStyle = isActive ? '#f97316' : '#0ea5e9';
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, isActive ? 6 : 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#f8fafc';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    });
+  }
+  ctx.restore();
+}

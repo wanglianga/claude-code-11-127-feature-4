@@ -30,6 +30,29 @@ export interface Contour {
   segments: QuadSeg[];
 }
 
+/**
+ * 中心线描字来源元数据（随工程保存）。
+ * 保存原始中心线、误差界与实际最大弦偏差，供“输出说明”如实标注：
+ * 圆弧为折线近似，不冒充原生精确圆弧。
+ */
+export interface GlyphSource {
+  kind: 'centerline';
+  /** 原始中心线笔画快照（含折点、宽度、圆角半径） */
+  strokes: { id: string; width: number; vertices: { x: number; y: number; cornerRadius?: number }[] }[];
+  /** 作者给的设计单位误差界 */
+  tolerance: number;
+  /** 本次实际达到的最大弦偏差（设计单位） */
+  maxDeviation: number;
+  /** 合并方式 */
+  mergeMethod: 'global' | 'incremental';
+  /** 每条笔画的圆弧近似明细 */
+  approximations: { strokeId: string; tolerance: number; maxDeviation: number; arcs: number }[];
+  /** 供导出/说明使用的文字 */
+  note: string;
+  /** 生成时间（毫秒） */
+  createdAt: number;
+}
+
 export interface Glyph {
   id: string;
   /** 用于样句排版的字符名（单字符） */
@@ -41,6 +64,8 @@ export interface Glyph {
   advance: number;
   /** 已确认版本号；草稿编辑不立即递增，确认后 +1 */
   version: number;
+  /** 来源元数据（中心线描字生成时存在；手绘/内置字样可缺省） */
+  source?: GlyphSource;
 }
 
 export const EPS = 1e-9;

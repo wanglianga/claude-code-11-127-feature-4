@@ -56,12 +56,39 @@ export function exportGlyphSvg(glyph: Glyph, opts: SvgExportOptions = {}): strin
   const originY = padding + (b ? b.maxY * scale : designH * scale);
   const view: ViewTransform = { originX, originY, scale };
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
+  const note = svgApproxNote(glyph);
+  const attrStr = Object.entries(note.attrs)
+    .map(([k, v]) => ` ${k}="${v.replace(/"/g, '&quot;')}"`)
+    .join('');
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"${attrStr}>
+  ${note.svgDesc}
   <g transform="${svgMatrix(view)}">
     <path d="${glyphPathData(glyph)}" fill="${opts.fill ?? '#111111'}" fill-rule="nonzero"/>
   </g>
 </svg>
 `;
+}
+
+/**
+ * 圆弧近似说明（SVG <desc> + data-* 属性）。
+ * 中心线生成的字形：圆端/圆弧是折线近似，明确不冒充原生精确圆弧；
+ * 误差界与实际偏差随工程保存，这里原样带入导出物。
+ */
+export function svgApproxNote(glyph: Glyph): { svgDesc: string; attrs: Record<string, string> } {
+  const s = glyph.source;
+  if (!s || s.kind !== 'centerline') {
+    return { svgDesc: '', attrs: {} };
+  }
+  const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return {
+    svgDesc: `<desc>${esc(s.note)}</desc>`,
+    attrs: {
+      'data-source': 'centerline',
+      'data-arc-approx-tolerance': String(s.tolerance),
+      'data-arc-approx-max-deviation': s.maxDeviation.toFixed(6),
+      'data-arc-native': 'false',
+    },
+  };
 }
 
 /**
